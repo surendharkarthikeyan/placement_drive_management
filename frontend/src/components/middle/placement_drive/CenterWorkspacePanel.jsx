@@ -726,7 +726,7 @@ export default function CenterWorkspacePanel({
               isRosterConfirmed={drive?.roster_confirmed}
               onDriveUpdated={onDriveUpdated}
               onNavigateToStages={() => setActiveTab('stages')}
-              onOpenFilterModal={() => !isDriveCompleted && setIsIncludeStudentsModalOpen(true)}
+              onOpenFilterModal={() => !isDriveCompleted && !drive?.roster_confirmed && setIsIncludeStudentsModalOpen(true)}
               onConfigureCriteria={() => !isDriveCompleted && setIsEligibilityModalOpen(true)}
             />
           )}
@@ -765,8 +765,13 @@ export default function CenterWorkspacePanel({
         currentEligibility={eligibility}
         onEligibilitySaved={(newEligibility) => {
           setDrive((prev) => {
-            const next = { ...prev, eligibility: newEligibility }
+            const next = {
+              ...prev,
+              eligibility: newEligibility,
+              overall_status: prev?.overall_status === 'draft' ? 'registration_open' : prev?.overall_status
+            }
             if (selectedDriveId) driveCacheRef.current[selectedDriveId] = next
+            onDriveLoaded(next)
             return next
           })
           onDriveUpdated()

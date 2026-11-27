@@ -392,6 +392,11 @@ func (s *DriveService) UpdateDriveEligibility(driveID uint64, departmentIDs []ui
 	}
 	_ = s.repo.LogActivityWithSuppression(s.repo.GetDB(), &log)
 
+	// Automatically transition drive overall_status to registration_open when eligibility criteria is set
+	if errDrive == nil && (drive.OverallStatus == "draft" || drive.OverallStatus == "") {
+		_ = s.UpdateDriveStatus(fmt.Sprintf("%d", driveID), "registration_open")
+	}
+
 	return eligibility, nil
 }
 

@@ -100,6 +100,7 @@ func (r *DriveRepository) GetDriveByID(id string) (*models.PlacementDrive, error
 
 	// Compute counts for stages and substages in drive
 	for i := range drive.Stages {
+		_ = r.EnsureStageStudentResults(r.db, drive.ID, drive.Stages[i].ID)
 		var pCount int64
 		var cCount int64
 		r.db.Model(&models.PlacementStageResult{}).
@@ -785,6 +786,10 @@ type StudentRosterUpdateItem struct {
 
 // UpdateDriveStudentsRoster manages student membership and statuses in a drive
 func (r *DriveRepository) UpdateDriveStudentsRoster(driveID uint64, updates []StudentRosterUpdateItem) error {
+	if r.IsRosterConfirmed(driveID) {
+		return errors.New("cannot modify student roster: roster has already been confirmed and locked")
+	}
+
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		includedCount := 0
 		excludedCount := 0
@@ -1145,7 +1150,162 @@ type StageCreateInput struct {
 	Substages     []SubstageCreateInput `json:"substages"`
 }
 
-// CreateStage creates a stage, optional substages, and initializes results for eligible roster students if first stage
+// EnsureStageStudentResults guarantees that participants for a given stage are properly synchronized:
+// - If stage 1: syncs from confirmed roster (placement_drive_students)
+// - If stage > 1: syncs students who cleared the immediately preceding stage (or its final substage)
+func (r *DriveRepository) EnsureStageStudentResults(db *gorm.DB, driveID uint64, stageID uint64) error {
+	var currentStage models.PlacementDriveStage
+	if err := db.Where("id = ? AND drive_id = ?", stageID, driveID).First(&currentStage).Error; err != nil {
+		return err
+	}
+
+	// 1. If Stage 1:
+	if currentStage.SequenceNo == 1 {
+		if !r.IsRosterConfirmed(driveID) {
+			return nil
+		}
+		var driveStudents []models.PlacementDriveStudent
+		db.Where("drive_id = ? AND drive_status IN ('included', 'special_entry')", driveID).Find(&driveStudents)
+		if len(driveStudents) == 0 {
+			candidateList, err := r.GetDriveStudentsList(driveID)
+			if err == nil {
+				for _, c := range candidateList {
+					if c.DriveStatus == "included" || c.DriveStatus == "special_entry" {
+						rec := models.PlacementDriveStudent{
+							DriveID:     driveID,
+							UserID:      c.UserID,
+							DriveStatus: c.DriveStatus,
+							IncludedAt:  time.Now(),
+							Notes:       "Initialized for recruitment stage",
+						}
+						if err := db.Create(&rec).Error; err == nil {
+							driveStudents = append(driveStudents, rec)
+						}
+					}
+				}
+			}
+		}
+		if len(driveStudents) == 0 {
+			return nil
+		}
+
+		var targetSubstages []models.PlacementDriveSubstage
+		db.Where("stage_id = ?", currentStage.ID).Order("sequence_no asc").Find(&targetSubstages)
+		var firstSubID *uint64
+		if len(targetSubstages) > 0 {
+			firstSubID = &targetSubstages[0].ID
+		}
+
+		now := time.Now()
+		for _, ds := range driveStudents {
+			var existing models.PlacementStageResult
+			q := db.Where("drive_student_id = ? AND stage_id = ?", ds.ID, currentStage.ID)
+			if firstSubID != nil {
+				q = q.Where("substage_id = ?", *firstSubID)
+			} else {
+				q = q.Where("substage_id IS NULL")
+			}
+			if err := q.First(&existing).Error; err != nil {
+				prevStatus := "cleared"
+				if ds.DriveStatus == "special_entry" {
+					prevStatus = "spl_entry"
+				}
+				newRes := models.PlacementStageResult{
+					DriveStudentID:      ds.ID,
+					StageID:             currentStage.ID,
+					SubstageID:          firstSubID,
+					PreviousStageStatus: prevStatus,
+					Outcome:             "pending",
+					Remarks:             "",
+					CreatedAt:           now,
+					UpdatedAt:           now,
+				}
+				_ = db.Create(&newRes).Error
+			}
+		}
+		return nil
+	}
+
+	// 2. If Stage > 1:
+	// Find immediately preceding stage
+	var prevStage models.PlacementDriveStage
+	err := db.Where("drive_id = ? AND sequence_no < ?", driveID, currentStage.SequenceNo).
+		Order("sequence_no desc").First(&prevStage).Error
+	if err != nil {
+		return nil
+	}
+
+	// Find cleared students from prevStage
+	var clearedResults []models.PlacementStageResult
+	var prevSubstages []models.PlacementDriveSubstage
+	db.Where("stage_id = ?", prevStage.ID).Order("sequence_no asc").Find(&prevSubstages)
+	if len(prevSubstages) > 0 {
+		finalSubstage := prevSubstages[len(prevSubstages)-1]
+		db.Where("stage_id = ? AND substage_id = ? AND outcome = 'cleared'", prevStage.ID, finalSubstage.ID).Find(&clearedResults)
+	} else {
+		db.Where("stage_id = ? AND (substage_id IS NULL OR substage_id = 0) AND outcome = 'cleared'", prevStage.ID).Find(&clearedResults)
+	}
+
+	// Target stage substage ID if any
+	var targetSubstages []models.PlacementDriveSubstage
+	db.Where("stage_id = ?", currentStage.ID).Order("sequence_no asc").Find(&targetSubstages)
+	var firstSubID *uint64
+	if len(targetSubstages) > 0 {
+		firstSubID = &targetSubstages[0].ID
+	}
+
+	now := time.Now()
+	clearedStudentMap := make(map[uint64]bool)
+
+	for _, cr := range clearedResults {
+		clearedStudentMap[cr.DriveStudentID] = true
+
+		var existing models.PlacementStageResult
+		q := db.Where("drive_student_id = ? AND stage_id = ?", cr.DriveStudentID, currentStage.ID)
+		if firstSubID != nil {
+			q = q.Where("substage_id = ?", *firstSubID)
+		} else {
+			q = q.Where("substage_id IS NULL")
+		}
+
+		if err := q.First(&existing).Error; err != nil {
+			newRes := models.PlacementStageResult{
+				DriveStudentID:      cr.DriveStudentID,
+				StageID:             currentStage.ID,
+				SubstageID:          firstSubID,
+				PreviousStageStatus: "cleared",
+				Outcome:             "pending",
+				Remarks:             "",
+				CreatedAt:           now,
+				UpdatedAt:           now,
+			}
+			_ = db.Create(&newRes).Error
+		} else {
+			if existing.PreviousStageStatus != "cleared" && existing.PreviousStageStatus != "spl_entry" {
+				db.Model(&existing).Update("previous_stage_status", "cleared")
+			}
+		}
+	}
+
+	// Clean up any pending records in currentStage if they were NOT cleared in prevStage (and not special entry)
+	var currentResults []models.PlacementStageResult
+	cq := db.Where("stage_id = ? AND outcome = 'pending' AND previous_stage_status != 'spl_entry'", currentStage.ID)
+	if firstSubID != nil {
+		cq = cq.Where("substage_id = ?", *firstSubID)
+	} else {
+		cq = cq.Where("substage_id IS NULL")
+	}
+	cq.Find(&currentResults)
+	for _, res := range currentResults {
+		if !clearedStudentMap[res.DriveStudentID] {
+			db.Delete(&res)
+		}
+	}
+
+	return nil
+}
+
+// CreateStage creates a stage, optional substages, and initializes results for eligible roster students
 func (r *DriveRepository) CreateStage(driveID uint64, input StageCreateInput) (*models.PlacementDriveStage, error) {
 	var createdStage models.PlacementDriveStage
 	err := r.db.Transaction(func(tx *gorm.DB) error {
@@ -1204,66 +1364,8 @@ func (r *DriveRepository) CreateStage(driveID uint64, input StageCreateInput) (*
 		stage.Substages = createdSubstages
 		createdStage = stage
 
-		// Initialize student results:
-		// If this is stage 1 (first stage created for this drive):
-		// initialize results for all included / special_entry students in placement_drive_students
-		if nextSeq == 1 && r.IsRosterConfirmed(driveID) {
-			var driveStudents []models.PlacementDriveStudent
-			tx.Where("drive_id = ? AND drive_status IN ('included', 'special_entry')", driveID).Find(&driveStudents)
-
-			// If no explicit DB records yet, dynamically ensure records exist from GetDriveStudentsList
-			if len(driveStudents) == 0 {
-				candidateList, err := r.GetDriveStudentsList(driveID)
-				if err == nil {
-					for _, c := range candidateList {
-						if c.DriveStatus == "included" || c.DriveStatus == "special_entry" {
-							rec := models.PlacementDriveStudent{
-								DriveID:     driveID,
-								UserID:      c.UserID,
-								DriveStatus: c.DriveStatus,
-								IncludedAt:  time.Now(),
-								Notes:       "Initialized for recruitment stage",
-							}
-							if err := tx.Create(&rec).Error; err == nil {
-								driveStudents = append(driveStudents, rec)
-							}
-						}
-					}
-				}
-			}
-
-			// For each student, initialize stage result
-			for _, ds := range driveStudents {
-				if len(createdSubstages) > 0 {
-					// Initialize for the first substage
-					firstSub := createdSubstages[0]
-					res := models.PlacementStageResult{
-						DriveStudentID:      ds.ID,
-						StageID:             stage.ID,
-						SubstageID:          &firstSub.ID,
-						PreviousStageStatus: "cleared",
-						Outcome:             "pending",
-						Remarks:             "",
-						CreatedAt:           time.Now(),
-						UpdatedAt:           time.Now(),
-					}
-					tx.Create(&res)
-				} else {
-					// Single stage: initialize result directly for main stage
-					res := models.PlacementStageResult{
-						DriveStudentID:      ds.ID,
-						StageID:             stage.ID,
-						SubstageID:          nil,
-						PreviousStageStatus: "cleared",
-						Outcome:             "pending",
-						Remarks:             "",
-						CreatedAt:           time.Now(),
-						UpdatedAt:           time.Now(),
-					}
-					tx.Create(&res)
-				}
-			}
-		}
+		// Initialize student results (Stage 1 from confirmed roster, or Stage > 1 from previous stage's cleared students)
+		_ = r.EnsureStageStudentResults(tx, driveID, stage.ID)
 
 		var d models.PlacementDrive
 		_ = tx.First(&d, driveID).Error
@@ -1441,6 +1543,8 @@ func (r *DriveRepository) CreateSubstage(stageID uint64, input SubstageCreateInp
 
 // GetStageResults fetches student results for a stage or substage
 func (r *DriveRepository) GetStageResults(driveID uint64, stageID uint64, substageID *uint64) ([]models.StageStudentResultView, error) {
+	_ = r.EnsureStageStudentResults(r.db, driveID, stageID)
+
 	type resultRow struct {
 		ResultID            uint64   `gorm:"column:result_id"`
 		DriveStudentID      uint64   `gorm:"column:drive_student_id"`
@@ -1604,6 +1708,12 @@ func (r *DriveRepository) UpdateStageResults(officerUserID *uint64, updates []St
 					CreatedAt:           time.Now(),
 				}
 				_ = r.LogActivityWithSuppression(tx, &actLog)
+
+				// Automatically ensure next stage in sequence receives updated cleared students
+				var nextSt models.PlacementDriveStage
+				if errNext := tx.Where("drive_id = ? AND sequence_no > ?", st.DriveID, st.SequenceNo).Order("sequence_no asc").First(&nextSt).Error; errNext == nil {
+					_ = r.EnsureStageStudentResults(tx, st.DriveID, nextSt.ID)
+				}
 			}
 		}
 
@@ -1737,74 +1847,12 @@ func (r *DriveRepository) CompleteStage(driveID uint64, stageID uint64, officerU
 			return err
 		}
 
-		// Find next stage in sequence
+		// Find next stage in sequence and ensure cleared students advance
 		var nextStage models.PlacementDriveStage
 		err := tx.Where("drive_id = ? AND sequence_no > ?", driveID, currentStage.SequenceNo).
 			Order("sequence_no asc").First(&nextStage).Error
-		if err != nil {
-			// No next stage: this was the final stage
-			return nil
-		}
-
-		// Check if next stage has substages
-		var nextSubstages []models.PlacementDriveSubstage
-		tx.Where("stage_id = ?", nextStage.ID).Order("sequence_no asc").Find(&nextSubstages)
-		var nextSubstageID *uint64
-		if len(nextSubstages) > 0 {
-			nextSubstageID = &nextSubstages[0].ID
-		}
-
-		// Fetch students who cleared the current stage:
-		// If current stage has substages, ONLY students who cleared the FINAL substage qualify to move to next main stage.
-		var clearedResults []models.PlacementStageResult
-		var currentSubstages []models.PlacementDriveSubstage
-		tx.Where("stage_id = ?", currentStage.ID).Order("sequence_no asc").Find(&currentSubstages)
-
-		if len(currentSubstages) > 0 {
-			finalSubstage := currentSubstages[len(currentSubstages)-1]
-			tx.Where("stage_id = ? AND substage_id = ? AND outcome = 'cleared'", currentStage.ID, finalSubstage.ID).Find(&clearedResults)
-		} else {
-			tx.Where("stage_id = ? AND outcome = 'cleared'", currentStage.ID).Find(&clearedResults)
-		}
-
-		// Distinct student IDs that cleared
-		seenStudent := make(map[uint64]bool)
-		for _, cr := range clearedResults {
-			if seenStudent[cr.DriveStudentID] {
-				continue
-			}
-			seenStudent[cr.DriveStudentID] = true
-
-			// Check if already in next stage
-			var existing models.PlacementStageResult
-			chkQuery := tx.Where("drive_student_id = ? AND stage_id = ?", cr.DriveStudentID, nextStage.ID)
-			if nextSubstageID != nil {
-				chkQuery = chkQuery.Where("substage_id = ?", *nextSubstageID)
-			} else {
-				chkQuery = chkQuery.Where("substage_id IS NULL")
-			}
-			if err := chkQuery.First(&existing).Error; err == nil {
-				// If student already exists in next stage with spl_entry or pending, ensure previous_stage_status is 'cleared'
-				if existing.PreviousStageStatus != "cleared" {
-					tx.Model(&existing).Update("previous_stage_status", "cleared")
-				}
-				continue // already created
-			}
-
-			// Insert result record in next stage with outcome 'pending' & previous_stage_status = 'cleared'
-			nextRes := models.PlacementStageResult{
-				DriveStudentID:      cr.DriveStudentID,
-				StageID:             nextStage.ID,
-				SubstageID:          nextSubstageID,
-				PreviousStageStatus: "cleared",
-				Outcome:             "pending",
-				UpdatedBy:           officerUserID,
-				CreatedAt:           now,
-				UpdatedAt:           now,
-			}
-			if err := tx.Create(&nextRes).Error; err != nil {
-				return err
-			}
+		if err == nil {
+			_ = r.EnsureStageStudentResults(tx, driveID, nextStage.ID)
 		}
 
 		actLog := models.PlacementDriveActivityLog{

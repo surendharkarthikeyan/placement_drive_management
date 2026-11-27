@@ -36,6 +36,8 @@ export default function DriveStudentsRoster({
   const [isConfirming, setIsConfirming] = useState(false)
   const [confirmFeedback, setConfirmFeedback] = useState(null)
 
+  const isReadOnly = isDriveCompleted || isConfirmed
+
   useEffect(() => {
     setIsConfirmed(isRosterConfirmed)
   }, [isRosterConfirmed])
@@ -266,6 +268,15 @@ export default function DriveStudentsRoster({
         </div>
       )}
 
+      {isConfirmed && !isDriveCompleted && (
+        <div className="flex items-center gap-2.5 p-3.5 bg-[#f0fdf4] border border-[#bbf7d0] rounded-[12px] text-[#166534] text-[13px] font-medium shadow-2xs">
+          <Lock size={16} className="text-[#16a34a] shrink-0" />
+          <span>
+            Student list is confirmed and locked. Candidates have been finalized for recruitment stages — no further students can be added or removed.
+          </span>
+        </div>
+      )}
+
       {/* 1. Top Bar: "Students Included in this Drive" + Action buttons */}
       <div className="p-[14px_18px] bg-white border border-[#dbe5f1] rounded-[12px] shadow-2xs flex items-center justify-between gap-3">
         <div>
@@ -278,36 +289,17 @@ export default function DriveStudentsRoster({
         </div>
 
         <div className="flex items-center gap-2.5 shrink-0">
-          {!isDriveCompleted && (
-            <button
-              type="button"
-              onClick={onOpenFilterModal}
-              className="py-[9px] px-[16px] bg-[#2563eb] hover:bg-[#1d4ed8] text-white rounded-[9px] text-[13.5px] font-[750] shadow-sm hover:shadow transition cursor-pointer flex items-center gap-1.5 active:scale-98"
-            >
-              <Plus size={16} strokeWidth={2.8} />
-              <span>Filter and Add Students</span>
-            </button>
-          )}
+          {!isReadOnly ? (
+            <>
+              <button
+                type="button"
+                onClick={onOpenFilterModal}
+                className="py-[9px] px-[16px] bg-[#2563eb] hover:bg-[#1d4ed8] text-white rounded-[9px] text-[13.5px] font-[750] shadow-sm hover:shadow transition cursor-pointer flex items-center gap-1.5 active:scale-98"
+              >
+                <Plus size={16} strokeWidth={2.8} />
+                <span>Filter and Add Students</span>
+              </button>
 
-          {!isDriveCompleted && (
-            isConfirmed ? (
-              <div className="flex items-center gap-2">
-                <div className="flex items-center gap-1.5 py-[9px] px-[14px] bg-[#ecfdf5] border border-[#a7f3d0] text-[#065f46] rounded-[9px] text-[13.5px] font-[750] shadow-2xs">
-                  <CheckCircle2 size={16} className="text-[#059669]" />
-                  <span>Student List Confirmed</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setIsConfirmModalOpen(true)}
-                  disabled={isConfirming}
-                  title="Re-sync roster candidates to Stage 1"
-                  className="py-[9px] px-[12px] bg-white hover:bg-[#f8fafc] border border-[#cbd5e1] text-[#334155] rounded-[9px] text-[13px] font-[700] shadow-2xs transition cursor-pointer flex items-center gap-1.5 active:scale-98"
-                >
-                  <RefreshCw size={14} className={isConfirming ? "animate-spin text-[#2563eb]" : "text-[#64748b]"} />
-                  <span>Sync to Stage 1</span>
-                </button>
-              </div>
-            ) : (
               <button
                 type="button"
                 onClick={() => setIsConfirmModalOpen(true)}
@@ -321,6 +313,13 @@ export default function DriveStudentsRoster({
                 )}
                 <span>Confirm Student List</span>
               </button>
+            </>
+          ) : (
+            isConfirmed && (
+              <div className="flex items-center gap-1.5 py-[9px] px-[14px] bg-[#ecfdf5] border border-[#a7f3d0] text-[#065f46] rounded-[9px] text-[13.5px] font-[750] shadow-2xs">
+                <CheckCircle2 size={16} className="text-[#059669]" />
+                <span>Student List Confirmed</span>
+              </div>
             )
           )}
         </div>
@@ -454,8 +453,8 @@ export default function DriveStudentsRoster({
 
         {/* Tab Filter Options: All, Included, Excluded, Special Entry + Exclude Button */}
         <div className="flex items-center gap-2">
-          {/* Exclude Selected button visible by default (enabled when students are selected and not completed) */}
-          {!isDriveCompleted && (
+          {/* Exclude Selected button visible only when not read-only */}
+          {!isReadOnly && (
             <button
               type="button"
               onClick={handleExcludeSelected}
@@ -533,17 +532,17 @@ export default function DriveStudentsRoster({
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="bg-[#f8fafc] border-b border-[#e2e8f0] text-[12px] font-[800] text-[#64748b] uppercase tracking-[0.35px]">
-                <th className="py-3 px-4 w-[48px]">
-                  <input
-                    type="checkbox"
-                    disabled={isDriveCompleted}
-                    checked={filteredStudents.length > 0 && selectedIds.size === filteredStudents.length}
-                    onChange={handleSelectAll}
-                    className={`w-4 h-4 rounded-[4px] border-[#cbd5e1] text-[#2563eb] focus:ring-0 ${
-                      isDriveCompleted ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'
-                    }`}
-                  />
-                </th>
+                {!isReadOnly && (
+                  <th className="py-3 px-4 w-[48px]">
+                    <input
+                      type="checkbox"
+                      disabled={isDriveCompleted}
+                      checked={filteredStudents.length > 0 && selectedIds.size === filteredStudents.length}
+                      onChange={handleSelectAll}
+                      className="w-4 h-4 rounded-[4px] border-[#cbd5e1] text-[#2563eb] focus:ring-0 cursor-pointer"
+                    />
+                  </th>
+                )}
                 <th className="py-3 px-4">Candidate</th>
                 <th className="py-3 px-4">Department &amp; Batch</th>
                 <th className="py-3 px-4">CGPA</th>
@@ -556,7 +555,7 @@ export default function DriveStudentsRoster({
             <tbody className="divide-y divide-[#edf2f7]">
               {filteredStudents.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="py-12 text-center text-[#64748b] text-[14px]">
+                  <td colSpan={isReadOnly ? 7 : 8} className="py-12 text-center text-[#64748b] text-[14px]">
                     No students match the current filters.
                   </td>
                 </tr>
@@ -571,21 +570,20 @@ export default function DriveStudentsRoster({
                     <tr
                       key={st.user_id}
                       className={`hover:bg-[#fbfdff] transition ${
-                        isSelected ? 'bg-[#eff6ff]/40' : ''
+                        isSelected && !isReadOnly ? 'bg-[#eff6ff]/40' : ''
                       }`}
                     >
-                      {/* Checkbox */}
-                      <td className="py-3.5 px-4">
-                        <input
-                          type="checkbox"
-                          disabled={isDriveCompleted}
-                          checked={isSelected}
-                          onChange={() => !isDriveCompleted && toggleStudent(st.user_id)}
-                          className={`w-4 h-4 rounded-[4px] border-[#cbd5e1] text-[#2563eb] focus:ring-0 ${
-                            isDriveCompleted ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer'
-                          }`}
-                        />
-                      </td>
+                      {/* Checkbox (only when editable) */}
+                      {!isReadOnly && (
+                        <td className="py-3.5 px-4">
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() => toggleStudent(st.user_id)}
+                            className="w-4 h-4 rounded-[4px] border-[#cbd5e1] text-[#2563eb] focus:ring-0 cursor-pointer"
+                          />
+                        </td>
+                      )}
 
                       {/* Candidate: Avatar, Name, Reg Number, Email */}
                       <td className="py-3.5 px-4">

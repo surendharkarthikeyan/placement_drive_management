@@ -178,14 +178,14 @@ func (r *StudentReviewRepository) GetStudentReviewDetail(userID uint64) (*models
 	// Metric 1: Eligible Companies vs Attended Companies
 	var eligibleCompanies int64
 	r.db.Table("placement_drive_students").
-		Where("user_id = ?", userID).
+		Where("user_id = ? AND drive_status != 'excluded'", userID).
 		Distinct("drive_id").
 		Count(&eligibleCompanies)
 
 	var companiesAttended int64
 	r.db.Table("placement_stage_results psr").
 		Joins("JOIN placement_drive_students pds ON psr.drive_student_id = pds.id").
-		Where("pds.user_id = ? AND psr.outcome IN ('cleared', 'not_cleared')", userID).
+		Where("pds.user_id = ? AND pds.drive_status != 'excluded' AND psr.outcome IN ('cleared', 'not_cleared', 'absent', 'withdrawn')", userID).
 		Distinct("pds.drive_id").
 		Count(&companiesAttended)
 
@@ -202,7 +202,7 @@ func (r *StudentReviewRepository) GetStudentReviewDetail(userID uint64) (*models
 	var totalRoundsAttended int64
 	r.db.Table("placement_stage_results psr").
 		Joins("JOIN placement_drive_students pds ON psr.drive_student_id = pds.id").
-		Where("pds.user_id = ? AND psr.outcome IN ('cleared', 'not_cleared')", userID).
+		Where("pds.user_id = ? AND pds.drive_status != 'excluded' AND psr.outcome IN ('cleared', 'not_cleared', 'absent', 'withdrawn')", userID).
 		Count(&totalRoundsAttended)
 
 	var roundsClearedPct float64
@@ -1121,13 +1121,17 @@ func (r *StudentReviewRepository) GetReviewAnalytics(filter models.ReviewAnalyti
 		activeSubQuery := r.db.Table("placement_drive_students pds").
 			Select("DISTINCT pds.user_id").
 			Joins("JOIN placement_drive pd ON pds.drive_id = pd.id").
-			Where("pds.drive_status != 'excluded' AND pd.overall_status IN ('active', 'in_progress', 'scheduled', 'ongoing')")
+			Where("pds.drive_status != 'excluded' AND pd.overall_status NOT IN ('completed', 'cancelled', 'draft')").
+			Where("pds.id NOT IN (SELECT drive_student_id FROM placement_stage_results WHERE outcome IN ('not_cleared', 'absent', 'withdrawn'))").
+			Where("pds.id NOT IN (SELECT drive_student_id FROM placement_drive_offers)")
 		query = query.Where("u.id IN (?)", activeSubQuery)
 	} else if strings.ToLower(filter.ActiveProcess) == "no" {
 		activeSubQuery := r.db.Table("placement_drive_students pds").
 			Select("DISTINCT pds.user_id").
 			Joins("JOIN placement_drive pd ON pds.drive_id = pd.id").
-			Where("pds.drive_status != 'excluded' AND pd.overall_status IN ('active', 'in_progress', 'scheduled', 'ongoing')")
+			Where("pds.drive_status != 'excluded' AND pd.overall_status NOT IN ('completed', 'cancelled', 'draft')").
+			Where("pds.id NOT IN (SELECT drive_student_id FROM placement_stage_results WHERE outcome IN ('not_cleared', 'absent', 'withdrawn'))").
+			Where("pds.id NOT IN (SELECT drive_student_id FROM placement_drive_offers)")
 		query = query.Where("u.id NOT IN (?)", activeSubQuery)
 	}
 
@@ -1358,13 +1362,17 @@ func (r *StudentReviewRepository) GetReviewStudents(filter models.ReviewAnalytic
 		activeSubQuery := r.db.Table("placement_drive_students pds").
 			Select("DISTINCT pds.user_id").
 			Joins("JOIN placement_drive pd ON pds.drive_id = pd.id").
-			Where("pds.drive_status != 'excluded' AND pd.overall_status IN ('active', 'in_progress', 'scheduled', 'ongoing')")
+			Where("pds.drive_status != 'excluded' AND pd.overall_status NOT IN ('completed', 'cancelled', 'draft')").
+			Where("pds.id NOT IN (SELECT drive_student_id FROM placement_stage_results WHERE outcome IN ('not_cleared', 'absent', 'withdrawn'))").
+			Where("pds.id NOT IN (SELECT drive_student_id FROM placement_drive_offers)")
 		query = query.Where("u.id IN (?)", activeSubQuery)
 	} else if strings.ToLower(filter.ActiveProcess) == "no" {
 		activeSubQuery := r.db.Table("placement_drive_students pds").
 			Select("DISTINCT pds.user_id").
 			Joins("JOIN placement_drive pd ON pds.drive_id = pd.id").
-			Where("pds.drive_status != 'excluded' AND pd.overall_status IN ('active', 'in_progress', 'scheduled', 'ongoing')")
+			Where("pds.drive_status != 'excluded' AND pd.overall_status NOT IN ('completed', 'cancelled', 'draft')").
+			Where("pds.id NOT IN (SELECT drive_student_id FROM placement_stage_results WHERE outcome IN ('not_cleared', 'absent', 'withdrawn'))").
+			Where("pds.id NOT IN (SELECT drive_student_id FROM placement_drive_offers)")
 		query = query.Where("u.id NOT IN (?)", activeSubQuery)
 	}
 
